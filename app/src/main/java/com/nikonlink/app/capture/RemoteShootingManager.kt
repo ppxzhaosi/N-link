@@ -838,6 +838,16 @@ class RemoteShootingManager @Inject constructor(
                             throw e
                         }
                         val stopped = bulbStopReliable()
+                        // 以开门确认时刻为起点、收门成功返回时刻为终点记录本张实际耗时。
+                        // 该值包含相机收门/写卡响应延迟，作为实际时长偏差的可观测指标。
+                        val actualExposureMs = (System.currentTimeMillis() - bulbStartTime).coerceAtLeast(0L)
+                        val targetExposureMs = duration * 1000L
+                        val closeDelayDeviationMs = actualExposureMs - targetExposureMs
+                        Timber.tag(TAG).i(
+                            "Interval bulb shot $i/$total timing: target=${targetExposureMs}ms, " +
+                                "measured=${actualExposureMs}ms, close-delay-deviation=${closeDelayDeviationMs}ms, " +
+                                "shutterClosed=$stopped"
+                        )
                         _intervalBulbProgress.value = _intervalBulbProgress.value.copy(
                             exposing = false
                         )
