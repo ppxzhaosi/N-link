@@ -1292,6 +1292,18 @@ class RemoteFragment : Fragment(), GlassInsetAware {
             }
         }
 
+        binding.btnStopIntervalBulb.setOnClickListener {
+            viewModel.cancelIntervalBulb()
+        }
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewModel.intervalBulbProgress.collect { progress ->
+                binding.btnStopIntervalBulb.visibility =
+                    if (progress.active) View.VISIBLE else View.GONE
+                binding.btnStopIntervalBulb.isEnabled = progress.active
+            }
+        }
+
         viewLifecycleOwner.lifecycleScope.launch {
             viewModel.shotCount.collect { n -> binding.tvShotCount.text = "已拍 $n 张" }
         }
