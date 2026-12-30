@@ -748,10 +748,22 @@ class RemoteShootingManager @Inject constructor(
      * 最多 [BULB_AUTO_STOP_RETRIES] 次；与定时 B 门自动收门同一策略。
      */
     private suspend fun bulbStopReliable(): Boolean {
+        if (!isRemoteReady()) {
+            _shootingMessage.value =
+                "相机连接中断，无法通过 App 收门；请立即检查连接并直接操作机身快门结束曝光"
+            Timber.tag(TAG).e("Interval bulb shutter-close unavailable: camera disconnected")
+            return false
+        }
         var retries = 0
         while (_shootingState.value == ShootingState.BULB_EXPOSING &&
             retries < BULB_AUTO_STOP_RETRIES
         ) {
+            if (!isRemoteReady()) {
+                _shootingMessage.value =
+                    "相机连接中断，无法通过 App 收门；请立即检查连接并直接操作机身快门结束曝光"
+                Timber.tag(TAG).e("Interval bulb shutter-close interrupted by disconnect")
+                return false
+            }
             if (bulbStop()) return true
             if (_shootingState.value != ShootingState.BULB_EXPOSING) return true
             delay(1000)
@@ -799,6 +811,13 @@ class RemoteShootingManager @Inject constructor(
             try {
                 for (i in 1..total) {
                     if (!isActive) break
+                    if (!isRemoteReady()) {
+                        _shootingMessage.value =
+                            "间隔 B 门中止：相机连接已中断，未继续启动后续曝光"
+                        Timber.tag(TAG).e("Interval bulb aborted before shot $i/$total: disconnected")
+                        aborted = true
+                        break
+                    }
                     _intervalBulbProgress.value = _intervalBulbProgress.value.copy(
                         currentShot = i, exposing = false
                     )
