@@ -921,6 +921,20 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         container.addView(rowDuration)
         container.addView(rowShots)
         container.addView(rowGap)
+
+        // B 门序列不调用 AF：开始前要求操作者明确核对机身 M 档、镜头 MF 和手动对焦。
+        val preflightTitle = TextView(ctx).apply {
+            text = "开始前检查（全部勾选）"
+            setPadding(dp(24f).toInt(), dp(12f).toInt(), dp(24f).toInt(), dp(4f).toInt())
+        }
+        val checkManualMode = CheckBox(ctx).apply { text = "相机已设置为 M 档" }
+        val checkManualFocus = CheckBox(ctx).apply { text = "镜头已切换至 MF（禁用自动对焦）" }
+        val checkFocusDone = CheckBox(ctx).apply { text = "已手动完成对焦，拍摄期间不再自动对焦" }
+        container.addView(preflightTitle)
+        container.addView(checkManualMode)
+        container.addView(checkManualFocus)
+        container.addView(checkFocusDone)
+
         NlGlass.dialog(ctx)
             .setTitle("间隔 B 门（长曝光连拍）")
             .setView(container)
@@ -935,6 +949,8 @@ class RemoteFragment : Fragment(), GlassInsetAware {
                         NlFeedback.show(ctx, "张数请输入 1~999")
                     gap == null || gap !in 0..3600 ->
                         NlFeedback.show(ctx, "间隔秒数请输入 0~3600")
+                    !checkManualMode.isChecked || !checkManualFocus.isChecked || !checkFocusDone.isChecked ->
+                        NlFeedback.show(ctx, "请确认 M 档、MF 和手动对焦已完成")
                     else -> {
                         settings.bulbDurationSeconds = duration
                         settings.intervalBulbShots = shots
