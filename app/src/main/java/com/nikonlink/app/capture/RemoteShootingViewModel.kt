@@ -89,6 +89,20 @@ class RemoteShootingViewModel @Inject constructor(
         viewModelScope.launch { remoteManager.bulbStartTimed(durationSec) }
     }
 
+    /** 间隔 B 门进度（深空连拍） */
+    val intervalBulbProgress: StateFlow<IntervalBulbProgress> =
+        remoteManager.intervalBulbProgress
+
+    /** 间隔 B 门：durationSec 秒/张 × totalShots 张，张间等待 gapSec 秒，全自动循环 */
+    fun startIntervalBulb(durationSec: Int, totalShots: Int, gapSec: Int) {
+        remoteManager.startIntervalBulb(durationSec, totalShots, gapSec)
+    }
+
+    /** 停止间隔 B 门（正在曝光时会先可靠收门） */
+    fun cancelIntervalBulb() {
+        remoteManager.cancelIntervalBulb()
+    }
+
     fun startVideo() {
         viewModelScope.launch { remoteManager.startVideoRecording() }
     }

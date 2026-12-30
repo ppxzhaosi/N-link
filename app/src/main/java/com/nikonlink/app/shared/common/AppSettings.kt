@@ -294,10 +294,20 @@ class AppSettings @Inject constructor(
         get() = prefs.getString("remote_action_mode", ACTION_INTERVAL) ?: ACTION_INTERVAL
         set(value) = prefs.edit().putString("remote_action_mode", value).apply()
 
-    /** B 门默认曝光时长（秒），定时模式使用；记住上次选择 */
+    /** B 门默认曝光时长（秒），定时模式使用；记住上次选择（支持自定义秒数） */
     var bulbDurationSeconds: Int
         get() = prefs.getInt("bulb_duration_seconds", 30)
         set(value) = prefs.edit().putInt("bulb_duration_seconds", value).apply()
+
+    /** 间隔 B 门总张数；记住上次设置（深空连拍默认 30 张） */
+    var intervalBulbShots: Int
+        get() = prefs.getInt("interval_bulb_shots", 30)
+        set(value) = prefs.edit().putInt("interval_bulb_shots", value).apply()
+
+    /** 间隔 B 门张与张之间的间隔（秒，收门后等待写卡/沉降）；记住上次设置 */
+    var intervalBulbGapSeconds: Int
+        get() = prefs.getInt("interval_bulb_gap_seconds", 2)
+        set(value) = prefs.edit().putInt("interval_bulb_gap_seconds", value).apply()
 
     /** 已登记数据交接的授权现状，供诊断导出与设置页读（v2.5 FR-08c/d） */
     fun dataHandoffs(): List<Pair<com.nikonlink.app.shared.privacy.DataHandoff, Boolean>> =

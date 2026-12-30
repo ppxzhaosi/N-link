@@ -12,6 +12,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.text.InputType
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.TextView
@@ -823,6 +825,11 @@ class RemoteFragment : Fragment(), GlassInsetAware {
      * B 门动作：曝光中 → 结束（可提前取消定时）；未曝光 → 弹时长选择（定时模式为主）。
      */
     private fun executeBulbAction() {
+        // 间隔 B 门运行中（含张间等待）：再次点击 = 整组停止（曝光中先收门）
+        if (viewModel.intervalBulbProgress.value.active) {
+            viewModel.cancelIntervalBulb()
+            return
+        }
         if (viewModel.shootingState.value == ShootingState.BULB_EXPOSING) {
             viewLifecycleOwner.lifecycleScope.launch { viewModel.bulbStop() }
             return
@@ -831,17 +838,108 @@ class RemoteFragment : Fragment(), GlassInsetAware {
             listOf(15, 30, 60, 120, 300).map {
                 "${if (it >= 60) "${it / 60} 分" else "$it 秒"}（自动收门）" to it
             } +
-            listOf("切换为「间隔拍摄」" to -1)
+            listOf(
+                "自定义时长…" to -2,
+                "间隔 B 门（长曝光连拍）…" to -3,
+                "切换为「间隔拍摄」" to -1
+            )
         NlGlass.dialog(requireContext())
             .setTitle("B 门 / 长曝光（上次 ${settings.bulbDurationSeconds} 秒）")
             .setItems(presets.map { it.first }.toTypedArray()) { _, which ->
                 val seconds = presets[which].second
                 when {
                     seconds == -1 -> switchActionMode(AppSettings.ACTION_INTERVAL)
+                    seconds == -2 -> showCustomBulbDialog()
+                    seconds == -3 -> showIntervalBulbDialog()
                     seconds <= 0 -> viewLifecycleOwner.lifecycleScope.launch { viewModel.bulbStart() }
                     else -> {
                         settings.bulbDurationSeconds = seconds
                         viewModel.bulbStartTimed(seconds)
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 数字输入框（黑白极简对话框内使用）：预填上次值、全选方便改 */
+    private fun numberField(label: String, value: Int): Pair<LinearLayout, EditText> {
+        val ctx = requireContext()
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(24f).toInt(), dp(6f).toInt(), dp(24f).toInt(), dp(6f).toInt())
+        }
+        row.addView(TextView(ctx).apply {
+            text = label
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val edit = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(value.toString())
+            setSelection(text.length)
+            layoutParams = LinearLayout.LayoutParams(dp(96f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        row.addView(edit)
+        return row to edit
+    }
+
+    /** 自定义 B 门时长：任意秒数（1~3600），记住并立即开始定时曝光 */
+    private fun showCustomBulbDialog() {
+        val (row, edit) = numberField("曝光秒数", settings.bulbDurationSeconds)
+        NlGlass.dialog(requireContext())
+            .setTitle("自定义 B 门时长")
+            .setView(row)
+            .setPositiveButton("开始曝光") { _, _ ->
+                val seconds = edit.text.toString().toIntOrNull()
+                if (seconds == null || seconds !in 1..3600) {
+                    NlFeedback.show(requireContext(), "请输入 1~3600 秒")
+                } else {
+                    settings.bulbDurationSeconds = seconds
+                    viewModel.bulbStartTimed(seconds)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /**
+     * 间隔 B 门配置：单张秒数（与单张 B 门共用上次时长，可改任意值）× 张数，
+     * 张间等待秒数；开始后全自动循环，状态栏显示第几张/剩余秒数，
+     * 点快门按钮或再次点 B 门按钮整组停止。
+     */
+    private fun showIntervalBulbDialog() {
+        if (viewModel.intervalBulbProgress.value.active) {
+            viewModel.cancelIntervalBulb()
+            return
+        }
+        val ctx = requireContext()
+        val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val (rowDuration, editDuration) = numberField("单张秒数", settings.bulbDurationSeconds)
+        val (rowShots, editShots) = numberField("拍摄张数", settings.intervalBulbShots)
+        val (rowGap, editGap) = numberField("间隔秒数", settings.intervalBulbGapSeconds)
+        container.addView(rowDuration)
+        container.addView(rowShots)
+        container.addView(rowGap)
+        NlGlass.dialog(ctx)
+            .setTitle("间隔 B 门（长曝光连拍）")
+            .setView(container)
+            .setPositiveButton("开始连拍") { _, _ ->
+                val duration = editDuration.text.toString().toIntOrNull()
+                val shots = editShots.text.toString().toIntOrNull()
+                val gap = editGap.text.toString().toIntOrNull()
+                when {
+                    duration == null || duration !in 1..3600 ->
+                        NlFeedback.show(ctx, "单张秒数请输入 1~3600")
+                    shots == null || shots !in 1..999 ->
+                        NlFeedback.show(ctx, "张数请输入 1~999")
+                    gap == null || gap !in 0..3600 ->
+                        NlFeedback.show(ctx, "间隔秒数请输入 0~3600")
+                    else -> {
+                        settings.bulbDurationSeconds = duration
+                        settings.intervalBulbShots = shots
+                        settings.intervalBulbGapSeconds = gap
+                        viewModel.startIntervalBulb(duration, shots, gap)
                     }
                 }
             }
@@ -882,6 +980,7 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     private fun showIntervalDialog() {
         val options = arrayOf(
             "间隔 3s × 30 张", "间隔 5s × 50 张", "间隔 10s × 100 张",
+            "间隔 B 门（长曝光连拍）…",
             "停止间隔拍摄",
             "切换为「B 门长曝光」"
         )
@@ -892,8 +991,9 @@ class RemoteFragment : Fragment(), GlassInsetAware {
                     0 -> viewModel.startInterval(IntervalConfig(3000, 30))
                     1 -> viewModel.startInterval(IntervalConfig(5000, 50))
                     2 -> viewModel.startInterval(IntervalConfig(10000, 100))
-                    3 -> viewModel.cancelInterval()
-                    4 -> switchActionMode(AppSettings.ACTION_BULB)
+                    3 -> showIntervalBulbDialog()
+                    4 -> viewModel.cancelInterval()
+                    5 -> switchActionMode(AppSettings.ACTION_BULB)
                 }
             }
             .show()
@@ -909,6 +1009,11 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     }
 
     private fun onShutterPressed() {
+        // 间隔 B 门运行中快门按钮语义 = 整组停止（正在曝光时先可靠收门）
+        if (viewModel.intervalBulbProgress.value.active) {
+            viewModel.cancelIntervalBulb()
+            return
+        }
         // PRD D3：B 门曝光中快门按钮语义 = 结束曝光（计时继续，其余参数控件已禁用）
         if (viewModel.shootingState.value == ShootingState.BULB_EXPOSING) {
             viewLifecycleOwner.lifecycleScope.launch { viewModel.bulbStop() }
@@ -1142,14 +1247,31 @@ class RemoteFragment : Fragment(), GlassInsetAware {
             }
         }
 
-        // B 门曝光计时（模块 3）：定时模式显示剩余时长（可提前收门），手动模式显示已用时长
+        // B 门曝光计时（模块 3）：定时模式显示剩余时长（可提前收门），手动模式显示已用时长；
+        // 间隔 B 门时前缀当前张序号，点快门整组停止
         viewLifecycleOwner.lifecycleScope.launch {
             viewModel.bulbExposureTime.collect { ms ->
                 if (viewModel.shootingState.value == ShootingState.BULB_EXPOSING) {
+                    val progress = viewModel.intervalBulbProgress.value
                     binding.tvRemoteStatus.text = when (val duration = viewModel.bulbDurationMs.value) {
                         null -> "B门曝光中 · 已用 ${formatClock(ms)}"
-                        else -> "B门曝光中 · 剩余 ${formatClock((duration - ms).coerceAtLeast(0))}（可提前收门）"
+                        else -> if (progress.active) {
+                            "间隔B门 第${progress.currentShot}/${progress.totalShots}张 · " +
+                                "剩余 ${formatClock((duration - ms).coerceAtLeast(0))}（点快门停止）"
+                        } else {
+                            "B门曝光中 · 剩余 ${formatClock((duration - ms).coerceAtLeast(0))}（可提前收门）"
+                        }
                     }
+                }
+            }
+        }
+
+        // 间隔 B 门张间等待/开门阶段的状态（曝光中由上方计时刷新覆盖）
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewModel.intervalBulbProgress.collect { p ->
+                if (p.active && !p.exposing) {
+                    binding.tvRemoteStatus.text =
+                        "间隔B门 第${p.currentShot}/${p.totalShots}张 · 准备中（点快门停止）"
                 }
             }
         }

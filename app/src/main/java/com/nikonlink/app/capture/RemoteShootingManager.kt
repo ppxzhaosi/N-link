@@ -183,6 +183,7 @@ class RemoteShootingManager @Inject constructor(
     fun stop() {
         cancelInterval()
         cancelTimer()
+        cancelIntervalBulb()
     }
 
     // ==================== 远程快门 ====================
@@ -730,6 +731,161 @@ class RemoteShootingManager @Inject constructor(
         _bulbDurationMs.value = null
     }
 
+    // ==================== 间隔 B 门（深空连拍） ====================
+
+    /** 间隔 B 门进度；active=false 表示未在运行 */
+    private val _intervalBulbProgress = MutableStateFlow(IntervalBulbProgress())
+    val intervalBulbProgress: StateFlow<IntervalBulbProgress> = _intervalBulbProgress.asStateFlow()
+
+    private var intervalBulbJob: Job? = null
+
+    /** 间隔 B 门是否正在运行（曝光中或张间等待中） */
+    val isIntervalBulbActive: Boolean
+        get() = _intervalBulbProgress.value.active
+
+    /**
+     * 可靠收门：机身收门/写卡期间可能持续回忙（0xA200 等），每秒重试，
+     * 最多 [BULB_AUTO_STOP_RETRIES] 次；与定时 B 门自动收门同一策略。
+     */
+    private suspend fun bulbStopReliable(): Boolean {
+        var retries = 0
+        while (_shootingState.value == ShootingState.BULB_EXPOSING &&
+            retries < BULB_AUTO_STOP_RETRIES
+        ) {
+            if (bulbStop()) return true
+            if (_shootingState.value != ShootingState.BULB_EXPOSING) return true
+            delay(1000)
+            retries++
+        }
+        return _shootingState.value != ShootingState.BULB_EXPOSING
+    }
+
+    /**
+     * 间隔 B 门：[durationSec] 秒/张 × [totalShots] 张，张间等待 [gapSec] 秒，
+     * 全自动循环（开 B 门 → 曝光 → 可靠收门 → 等间隔 → 下一张）。
+     *
+     * - 循环跑在自持 [managerScope] 上，与页面生命周期解耦；连接前台服务保活期间
+     *   锁屏/切后台不断（与间隔拍摄同一机制）。
+     * - 随时 [cancelIntervalBulb] 停止：正在曝光时先可靠收门再退出，不留机身长曝。
+     * - 单张开门失败：计失败、等间隔后继续下一张；连续 3 张开门失败判定连接/
+     *   机身状态异常，整组中止并提示，避免空转一整夜。
+     * - 收门重试耗尽仍失败：整组中止并保持曝光态，提示手动收门（不静默假装完成）。
+     */
+    fun startIntervalBulb(durationSec: Int, totalShots: Int, gapSec: Int) {
+        if (isIntervalBulbActive) {
+            _shootingMessage.value = "间隔 B 门运行中"
+            return
+        }
+        if (_shootingState.value == ShootingState.BULB_EXPOSING ||
+            _shootingState.value == ShootingState.INTERVAL_SHOOTING ||
+            _shootingState.value == ShootingState.TIMER_COUNTDOWN ||
+            _shootingState.value == ShootingState.VIDEO_RECORDING
+        ) {
+            _shootingMessage.value = "请先停止当前拍摄任务再使用间隔 B 门"
+            return
+        }
+        val duration = durationSec.coerceIn(1, 3600)
+        val total = totalShots.coerceIn(1, 999)
+        val gap = gapSec.coerceIn(0, 3600)
+        _intervalBulbProgress.value = IntervalBulbProgress(
+            active = true, totalShots = total, currentShot = 0,
+            completedShots = 0, failedShots = 0, durationSec = duration, gapSec = gap
+        )
+        intervalBulbJob = managerScope.launch {
+            var failures = 0
+            var consecutiveStartFailures = 0
+            var completed = 0
+            var aborted = false
+            try {
+                for (i in 1..total) {
+                    if (!isActive) break
+                    _intervalBulbProgress.value = _intervalBulbProgress.value.copy(
+                        currentShot = i, exposing = false
+                    )
+                    val started = bulbStart()
+                    if (!started) {
+                        failures++
+                        consecutiveStartFailures++
+                        _intervalBulbProgress.value = _intervalBulbProgress.value.copy(
+                            failedShots = failures
+                        )
+                        Timber.tag(TAG).w(
+                            "Interval bulb shot $i/$total start failed " +
+                                "(consecutive=$consecutiveStartFailures)"
+                        )
+                        if (consecutiveStartFailures >= 3) {
+                            _shootingMessage.value =
+                                "间隔 B 门中止：连续 3 张开门失败，请检查相机连接与 M 档设置"
+                            aborted = true
+                            break
+                        }
+                    } else {
+                        consecutiveStartFailures = 0
+                        // 登记本张总时长，UI 据此显示剩余秒数（bulbStart 已清空为手动语义）
+                        _bulbDurationMs.value = duration * 1000L
+                        _intervalBulbProgress.value = _intervalBulbProgress.value.copy(
+                            exposing = true
+                        )
+                        try {
+                            // 以机身实际开门时刻（bulbStartTime）为基准计时，
+                            // 开门前的控制模式/切档耗时不计入曝光
+                            val remainMs = bulbStartTime + duration * 1000L -
+                                System.currentTimeMillis()
+                            if (remainMs > 0) delay(remainMs)
+                        } catch (e: CancellationException) {
+                            // 用户停止：先可靠收门再退出，绝不留机身继续长曝
+                            withContext(NonCancellable) { bulbStopReliable() }
+                            throw e
+                        }
+                        val stopped = bulbStopReliable()
+                        _intervalBulbProgress.value = _intervalBulbProgress.value.copy(
+                            exposing = false
+                        )
+                        if (!stopped) {
+                            failures++
+                            _intervalBulbProgress.value = _intervalBulbProgress.value.copy(
+                                failedShots = failures
+                            )
+                            // bulbStop 已给出手动收门提示；保持曝光态，整组中止
+                            aborted = true
+                            break
+                        }
+                        completed++
+                        _intervalBulbProgress.value = _intervalBulbProgress.value.copy(
+                            completedShots = completed
+                        )
+                        Timber.tag(TAG).i("Interval bulb shot $i/$total done")
+                    }
+                    if (i < total && gap > 0) delay(gap * 1000L)
+                }
+            } catch (e: CancellationException) {
+                Timber.tag(TAG).i("Interval bulb cancelled at $completed/$total")
+                _shootingMessage.value = "间隔 B 门已停止（完成 $completed/$total 张）"
+                throw e
+            } finally {
+                _intervalBulbProgress.value = _intervalBulbProgress.value.copy(
+                    active = false, exposing = false
+                )
+            }
+            if (!aborted) {
+                _shootingMessage.value = if (failures > 0) {
+                    "间隔 B 门结束：完成 $completed/$total 张，失败 $failures 张"
+                } else {
+                    "间隔 B 门完成：$completed 张 × $duration 秒"
+                }
+            }
+            Timber.tag(TAG).i(
+                "Interval bulb finished completed=$completed failures=$failures aborted=$aborted"
+            )
+        }
+    }
+
+    /** 停止间隔 B 门：取消循环；正在曝光时由循环的取消处理可靠收门 */
+    fun cancelIntervalBulb() {
+        intervalBulbJob?.cancel()
+        intervalBulbJob = null
+    }
+
     private fun startBulbTimer() {
         managerScope.launch {
             while (_shootingState.value == ShootingState.BULB_EXPOSING) {
@@ -1026,3 +1182,19 @@ data class IntervalProgress(
     val progressPercent: Float
         get() = if (totalShots > 0) completedShots.toFloat() / totalShots else 0f
 }
+
+/**
+ * 间隔 B 门进度（深空连拍：单张 B 门时长 × 张数，张间等待）
+ */
+data class IntervalBulbProgress(
+    val active: Boolean = false,
+    val totalShots: Int = 0,
+    /** 当前正在拍的张序号（1 起）；0 = 尚未开始 */
+    val currentShot: Int = 0,
+    val completedShots: Int = 0,
+    val failedShots: Int = 0,
+    val durationSec: Int = 0,
+    val gapSec: Int = 0,
+    /** 当前张是否处于曝光中（false = 张间等待/开门中） */
+    val exposing: Boolean = false
+)
