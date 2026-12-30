@@ -10,6 +10,7 @@ import com.nikonlink.app.device.ptp.PtpConstants
 import com.nikonlink.app.device.ptp.PtpSessionManager
 import com.nikonlink.app.device.usb.UsbPtpManager
 import kotlinx.coroutines.*
+import android.os.SystemClock
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
 import timber.log.Timber
@@ -486,7 +487,7 @@ class RemoteShootingManager @Inject constructor(
                         if (ok) {
                             openCaptureStarted = command.usesOpenCapture
                             _shootingState.value = ShootingState.BULB_EXPOSING
-                            bulbStartTime = System.currentTimeMillis()
+                            bulbStartTime = SystemClock.elapsedRealtime()
                             _bulbExposureTime.value = 0L
                             // 手动模式语义：不带定时（bulbStartTimed 在返回后登记时长）
                             _bulbDurationMs.value = null
@@ -699,7 +700,7 @@ class RemoteShootingManager @Inject constructor(
             // 逐段检查而非单次 delay(duration)：曝光中取消/协程取消都能正确收敛
             val total = durationSec * 1000L
             while (isActive && _shootingState.value == ShootingState.BULB_EXPOSING) {
-                val elapsed = System.currentTimeMillis() - bulbStartTime
+                val elapsed = SystemClock.elapsedRealtime() - bulbStartTime
                 if (elapsed >= total) {
                     // 自动收门必须重试到成功为止（v1.0.2 的 15s 过曝根因之一：
                     // 收门失败时旧版直接放弃，曝光无限延长且 UI 永久置灰）。
@@ -849,7 +850,7 @@ class RemoteShootingManager @Inject constructor(
                             // 以机身实际开门时刻（bulbStartTime）为基准计时，
                             // 开门前的控制模式/切档耗时不计入曝光
                             val remainMs = bulbStartTime + duration * 1000L -
-                                System.currentTimeMillis()
+                                SystemClock.elapsedRealtime()
                             if (remainMs > 0) delay(remainMs)
                         } catch (e: CancellationException) {
                             // 用户停止：先可靠收门再退出，绝不留机身继续长曝
@@ -859,7 +860,7 @@ class RemoteShootingManager @Inject constructor(
                         val stopped = bulbStopReliable()
                         // 以开门确认时刻为起点、收门成功返回时刻为终点记录本张实际耗时。
                         // 该值包含相机收门/写卡响应延迟，作为实际时长偏差的可观测指标。
-                        val actualExposureMs = (System.currentTimeMillis() - bulbStartTime).coerceAtLeast(0L)
+                        val actualExposureMs = (SystemClock.elapsedRealtime() - bulbStartTime).coerceAtLeast(0L)
                         val targetExposureMs = duration * 1000L
                         val closeDelayDeviationMs = actualExposureMs - targetExposureMs
                         Timber.tag(TAG).i(
@@ -918,7 +919,7 @@ class RemoteShootingManager @Inject constructor(
     private fun startBulbTimer() {
         managerScope.launch {
             while (_shootingState.value == ShootingState.BULB_EXPOSING) {
-                _bulbExposureTime.value = System.currentTimeMillis() - bulbStartTime
+                _bulbExposureTime.value = SystemClock.elapsedRealtime() - bulbStartTime
                 delay(100)  // 100ms 更新频率
             }
         }
