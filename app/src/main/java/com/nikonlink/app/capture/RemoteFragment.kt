@@ -995,9 +995,10 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     }
 
     private fun showIntervalDialog() {
+        // 间隔拍摄菜单仅保留普通间隔预设、停止与切换动作；
+        // 间隔 B 门入口统一放在「B 门 / 长曝光」菜单，避免重复入口。
         val options = arrayOf(
             "间隔 3s × 30 张", "间隔 5s × 50 张", "间隔 10s × 100 张",
-            "间隔 B 门（长曝光连拍）…",
             "停止间隔拍摄",
             "切换为「B 门长曝光」"
         )
@@ -1008,9 +1009,8 @@ class RemoteFragment : Fragment(), GlassInsetAware {
                     0 -> viewModel.startInterval(IntervalConfig(3000, 30))
                     1 -> viewModel.startInterval(IntervalConfig(5000, 50))
                     2 -> viewModel.startInterval(IntervalConfig(10000, 100))
-                    3 -> showIntervalBulbDialog()
-                    4 -> viewModel.cancelInterval()
-                    5 -> switchActionMode(AppSettings.ACTION_BULB)
+                    3 -> viewModel.cancelInterval()
+                    4 -> switchActionMode(AppSettings.ACTION_BULB)
                 }
             }
             .show()
