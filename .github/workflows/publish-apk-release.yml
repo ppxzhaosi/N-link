@@ -1,0 +1,42 @@
+name: Publish latest Android APK
+
+on:
+  workflow_run:
+    workflows: ["Android Build"]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish-latest:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download latest successful APK
+        uses: actions/download-artifact@v4
+        with:
+          name: N-link-debug-apk
+          path: latest
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish only the latest APK and remove older assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: N-link
+        run: |
+          APK="$(find latest -type f -name '*.apk' -print -quit)"
+          test -n "$APK"
+          cp "$APK" N-link-latest.apk
+          gh release upload "$TAG" N-link-latest.apk --clobber
+
+          # Keep exactly one installation package in this Release.
+          gh release view "$TAG" --json assets -q '.assets[].name' |
+            while IFS= read -r asset; do
+              if [ "$asset" != "N-link-latest.apk" ]; then
+                gh release delete-asset "$TAG" "$asset" --yes
+              fi
+            done
