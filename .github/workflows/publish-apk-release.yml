@@ -19,6 +19,7 @@ jobs:
       - name: Download latest successful APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ppxzhaosi/N-link
           EVENT_NAME: ${{ github.event_name }}
           BUILD_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
