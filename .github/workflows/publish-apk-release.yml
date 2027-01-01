@@ -1,6 +1,7 @@
 name: Publish latest Android APK
 
 on:
+  workflow_dispatch:
   workflow_run:
     workflows: ["Android Build"]
     types: [completed]
@@ -12,16 +13,22 @@ permissions:
 
 jobs:
   publish-latest:
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-latest
     steps:
       - name: Download latest successful APK
-        uses: actions/download-artifact@v4
-        with:
-          name: N-link-debug-apk
-          path: latest
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          BUILD_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            RUN_ID="$BUILD_RUN_ID"
+          else
+            RUN_ID="$(gh run list --workflow android-build.yml --branch master --status success --limit 1 --json databaseId -q '.[0].databaseId')"
+          fi
+          test -n "$RUN_ID"
+          gh run download "$RUN_ID" --name N-link-debug-apk --dir latest
 
       - name: Publish only the latest APK and remove older assets
         env:
